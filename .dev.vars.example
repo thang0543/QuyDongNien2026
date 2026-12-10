@@ -1,3 +1,3 @@
-# Copy to .dev.vars for `npm run dev` on this machine only (never commit .dev.vars).
-# Put the output of `npm run hash-password` here:
-ADMIN_PASSWORD_HASH=
+# Optional, for `npm run dev` on this machine only (never commit .dev.vars).
+# Leave empty to use the built-in admin account; or paste the output of `npm run hash-password`:
+ADMIN_CREDENTIAL_HASH=

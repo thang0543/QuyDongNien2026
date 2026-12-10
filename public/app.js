@@ -1,5 +1,5 @@
 const MAX_PHOTOS = 6;
-const MAX_UPLOAD = 5 * 1024 * 1024;
+const MAX_UPLOAD = 1_800_000; // must match LIMITS.maxUploadBytes on the server
 const MAX_AMOUNT = 999_999_999;
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const KIND_TEXT = {
@@ -77,7 +77,7 @@ function toast(message, { error = false } = {}) {
 }
 
 // ---------- State & loading ----------
-const state = { month: '', kind: '', q: '', person: '', names: [], token: 0, admin: false, username: null, loginEnabled: false };
+const state = { month: '', kind: '', q: '', person: '', names: [], token: 0, admin: false, loginEnabled: false };
 
 async function load() {
   const token = ++state.token;
@@ -103,15 +103,15 @@ function renderAuth() {
   $('#adminActions').hidden = !state.admin;
   const btn = $('#authBtn');
   btn.hidden = !state.loginEnabled;
-  btn.textContent = state.admin ? `Đăng xuất (${state.username})` : 'Admin đăng nhập';
+  btn.textContent = state.admin ? 'Đăng xuất admin' : 'Admin đăng nhập';
 }
 
 async function loadSession() {
   try {
     const s = await api('/api/session');
-    Object.assign(state, { admin: s.admin, username: s.username, loginEnabled: s.loginEnabled });
+    Object.assign(state, { admin: s.admin, loginEnabled: s.loginEnabled });
   } catch {
-    Object.assign(state, { admin: false, username: null });
+    state.admin = false;
   }
   renderAuth();
 }
@@ -137,10 +137,10 @@ async function submitLogin(e) {
   btn.disabled = true;
   try {
     const s = await api('/api/login', { method: 'POST', json: { username: f.username.value.trim(), password: f.password.value } });
-    Object.assign(state, { admin: s.admin, username: s.username, loginEnabled: s.loginEnabled });
+    Object.assign(state, { admin: s.admin, loginEnabled: s.loginEnabled });
     renderAuth();
     $('#login').close();
-    toast(`Đã đăng nhập: ${s.username}.`);
+    toast('Đã đăng nhập admin.');
   } catch (err) {
     f.password.value = '';
     $('#lError').textContent = err.message;
@@ -315,7 +315,7 @@ function setupFilters() {
 }
 
 // ---------- Photos ----------
-/** Re-encodes to JPEG (max 2000px): applies EXIF rotation and strips EXIF data such as GPS location. */
+/** Re-encodes to JPEG (max 2000px, smaller if needed to fit): applies EXIF rotation and strips EXIF data such as GPS location. */
 async function prepareImage(file) {
   if (!IMAGE_TYPES.includes(file.type)) throw new Error(`"${file.name}" không phải ảnh JPG, PNG hoặc WebP.`);
   let bitmap;
@@ -324,18 +324,23 @@ async function prepareImage(file) {
   } catch {
     throw new Error(`Không đọc được ảnh "${file.name}". Chụp lại rồi thử lại.`);
   }
-  const scale = Math.min(1, 2000 / Math.max(bitmap.width, bitmap.height));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(bitmap.width * scale);
-  canvas.height = Math.round(bitmap.height * scale);
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  bitmap.close?.();
-  for (const q of [0.85, 0.7, 0.55]) {
-    const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', q));
-    if (blob && blob.size <= MAX_UPLOAD) return { blob, name: `${file.name.replace(/\.[^.]+$/, '') || 'hoa-don'}.jpg` };
+  try {
+    for (const side of [2000, 1600, 1200]) {
+      const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(bitmap.width * scale);
+      canvas.height = Math.round(bitmap.height * scale);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      for (const q of [0.85, 0.7, 0.55]) {
+        const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', q));
+        if (blob && blob.size <= MAX_UPLOAD) return { blob, name: `${file.name.replace(/\.[^.]+$/, '') || 'hoa-don'}.jpg` };
+      }
+    }
+  } finally {
+    bitmap.close?.();
   }
   throw new Error(`Ảnh "${file.name}" quá lớn. Chụp lại với độ phân giải thấp hơn.`);
 }

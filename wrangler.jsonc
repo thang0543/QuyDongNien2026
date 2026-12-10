@@ -14,27 +14,19 @@
     "run_worker_first": true
   },
 
-  // Records (D1) and receipt photos (R2). With no database_id, `wrangler deploy` creates
-  // them on the first deploy and reuses them afterwards. Tables are created by the Worker.
+  // Records and receipt photos both live in D1. With no database_id, `wrangler deploy` creates
+  // the database on the first deploy and reuses it afterwards. Tables are created by the Worker.
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "quy-an-uong"
     }
   ],
-  "r2_buckets": [
-    {
-      "binding": "PHOTOS",
-      "bucket_name": "quy-an-uong-photos"
-    }
-  ],
 
-  // Admin account: only this user can add, edit or delete. Its password hash is NOT here:
-  // set it as the secret ADMIN_PASSWORD_HASH (npm run hash-password, then Cloudflare dashboard
-  // -> Worker -> Settings -> Variables and Secrets, type "Secret").
+  // The admin account is built in as a salted hash (worker/admin-credential.js). To change it
+  // without a code change, set the secret ADMIN_CREDENTIAL_HASH (npm run hash-password).
   // Optional Cloudflare Access: when both ACCESS_* are set, even reading needs an Access login.
   "vars": {
-    "ADMIN_USERNAME": "dtthang",
     "ACCESS_TEAM_DOMAIN": "",
     "ACCESS_AUD": ""
   },

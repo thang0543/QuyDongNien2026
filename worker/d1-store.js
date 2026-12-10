@@ -1,4 +1,5 @@
-// Ledger storage on Cloudflare D1 (records) and R2 (receipt photos).
+// Ledger storage on Cloudflare D1: records and receipt photos (as BLOBs, so no R2 bucket is needed).
+// Photos are capped at LIMITS.maxUploadBytes, below D1's 2 MB row limit.
 // Every mutation is a single statement or a D1 batch (one transaction) whose WHERE clause
 // carries the version check, so concurrent requests can never both win.
 import { HttpError, IMAGE_TYPES, LIMITS, UUID_RE } from '../lib/validate.js';
@@ -19,10 +20,10 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS photos (
     id TEXT PRIMARY KEY,
     entry_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
-    object_key TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
     mime TEXT NOT NULL,
-    size INTEGER NOT NULL,
+    size INTEGER NOT NULL CHECK (size BETWEEN 1 AND ${LIMITS.maxUploadBytes}),
+    data BLOB NOT NULL,
     created_at TEXT NOT NULL
   )`,
   'CREATE INDEX IF NOT EXISTS photos_entry ON photos(entry_id)',
@@ -46,9 +47,8 @@ function rowToEntry(r, photos = []) {
 }
 
 export class D1Store {
-  constructor(db, bucket) {
+  constructor(db) {
     this.db = db;
-    this.bucket = bucket;
   }
 
   async init(extraSchema = []) {
@@ -111,16 +111,10 @@ export class D1Store {
   }
 
   async remove(id, version, actor) {
-    const guard = 'EXISTS (SELECT 1 FROM entries WHERE id = ? AND version = ?)';
-    const [photos, entry] = await this.db.batch([
-      this.db.prepare(`DELETE FROM photos WHERE entry_id = ? AND ${guard} RETURNING object_key`).bind(id, id, version),
-      this.db.prepare('DELETE FROM entries WHERE id = ? AND version = ? RETURNING amount, kind').bind(id, version),
-    ]);
-    if (!entry.results.length) await this.#conflict(id);
-    // Objects go only after no record points at them.
-    const keys = photos.results.map((r) => r.object_key);
-    if (keys.length) await this.bucket.delete(keys).catch((err) => console.error('Không xóa được ảnh trên R2:', err?.message));
-    await this.audit('delete', actor, { id, amount: entry.results[0].amount, kind: entry.results[0].kind });
+    // Photos go with the entry (ON DELETE CASCADE) in the same statement.
+    const row = await this.db.prepare('DELETE FROM entries WHERE id = ? AND version = ? RETURNING amount, kind').bind(id, version).first();
+    if (!row) await this.#conflict(id);
+    await this.audit('delete', actor, { id, amount: row.amount, kind: row.kind });
   }
 
   async assertExists(id) {
@@ -130,30 +124,20 @@ export class D1Store {
 
   async addPhoto(id, bytes, mime, name, actor) {
     const pid = crypto.randomUUID();
-    const key = `photos/${pid}.${IMAGE_TYPES[mime]}`;
-    await this.bucket.put(key, bytes, { httpMetadata: { contentType: mime } });
     const now = new Date().toISOString();
-    let inserted;
-    try {
-      // The photo cap and the entry's existence are checked inside the same transaction as the insert.
-      const [ins] = await this.db.batch([
-        this.db.prepare(
-          `INSERT INTO photos (id, entry_id, object_key, name, mime, size, created_at)
-           SELECT ?, ?, ?, ?, ?, ?, ?
-           WHERE EXISTS (SELECT 1 FROM entries WHERE id = ?)
-             AND (SELECT COUNT(*) FROM photos WHERE entry_id = ?) < ?
-           RETURNING id`,
-        ).bind(pid, id, key, name, mime, bytes.byteLength, now, id, id, LIMITS.maxPhotos),
-        this.db.prepare('UPDATE entries SET version = version + 1, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM photos WHERE id = ?)')
-          .bind(now, id, pid),
-      ]);
-      inserted = ins.results.length > 0;
-    } catch (err) {
-      await this.bucket.delete(key).catch(() => {});
-      throw err;
-    }
-    if (!inserted) {
-      await this.bucket.delete(key).catch(() => {});
+    // The photo cap and the entry's existence are checked inside the same transaction as the insert.
+    const [ins] = await this.db.batch([
+      this.db.prepare(
+        `INSERT INTO photos (id, entry_id, name, mime, size, data, created_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?
+         WHERE EXISTS (SELECT 1 FROM entries WHERE id = ?)
+           AND (SELECT COUNT(*) FROM photos WHERE entry_id = ?) < ?
+         RETURNING id`,
+      ).bind(pid, id, name, mime, bytes.byteLength, bytes, now, id, id, LIMITS.maxPhotos),
+      this.db.prepare('UPDATE entries SET version = version + 1, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM photos WHERE id = ?)')
+        .bind(now, id, pid),
+    ]);
+    if (!ins.results.length) {
       await this.assertExists(id);
       throw new HttpError(409, `Mỗi khoản kèm tối đa ${LIMITS.maxPhotos} ảnh.`);
     }
@@ -163,7 +147,7 @@ export class D1Store {
 
   async removePhoto(id, pid, actor) {
     const [del] = await this.db.batch([
-      this.db.prepare('DELETE FROM photos WHERE id = ? AND entry_id = ? RETURNING object_key').bind(pid, id),
+      this.db.prepare('DELETE FROM photos WHERE id = ? AND entry_id = ? RETURNING id').bind(pid, id),
       this.db.prepare('UPDATE entries SET version = version + 1, updated_at = ? WHERE id = ? AND changes() > 0')
         .bind(new Date().toISOString(), id),
     ]);
@@ -171,18 +155,18 @@ export class D1Store {
       await this.assertExists(id);
       throw new HttpError(404, 'Không tìm thấy ảnh.');
     }
-    await this.bucket.delete(del.results[0].object_key).catch((err) => console.error('Không xóa được ảnh trên R2:', err?.message));
     await this.audit('photo.remove', actor, { id, photo: pid });
     return this.get(id);
   }
 
   async getPhoto(pid) {
     if (!UUID_RE.test(pid)) return null;
-    const row = await this.db.prepare('SELECT object_key, mime, name FROM photos WHERE id = ?').bind(pid).first();
+    const row = await this.db.prepare('SELECT mime, name, data FROM photos WHERE id = ?').bind(pid).first();
     if (!row) return null;
-    const obj = await this.bucket.get(row.object_key);
-    if (!obj) return null;
-    return { body: obj.body, size: obj.size, mime: row.mime, name: row.name };
+    // D1 returns BLOBs as an array of byte values; local SQLite drivers may return a typed array.
+    const body = row.data instanceof Uint8Array ? row.data
+      : row.data instanceof ArrayBuffer ? new Uint8Array(row.data) : Uint8Array.from(row.data);
+    return { body, size: body.byteLength, mime: row.mime, name: row.name };
   }
 
   async list(query) {

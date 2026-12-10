@@ -1,11 +1,12 @@
-// Exercises the Cloudflare Worker against a real SQLite engine (node:sqlite) standing in for D1,
-// an in-memory R2 and a fake ASSETS binding. Access JWTs are signed with a key generated here.
+// Exercises the Cloudflare Worker against a real SQLite engine (node:sqlite) standing in for D1
+// and a fake ASSETS binding. Access JWTs are signed with a key generated here.
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { handle } from '../worker/index.js';
 import { _resetKeyCacheForTests } from '../worker/access.js';
-import { hashPassword, parseHash, verifyPassword, passwordProblem } from '../lib/password.js';
+import { hashPassword, parseHash, verifyPassword, passwordProblem, credentialString } from '../lib/password.js';
+import { BUILTIN_ADMIN_CREDENTIAL } from '../worker/admin-credential.js';
 
 const ORIGIN = 'https://quy.example.workers.dev';
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...new Array(64).fill(1)]);
@@ -39,16 +40,6 @@ class FakeD1 {
   }
 }
 
-class FakeR2 {
-  constructor() { this.objects = new Map(); }
-  async put(key, bytes) { this.objects.set(key, new Uint8Array(bytes)); }
-  async get(key) {
-    const b = this.objects.get(key);
-    return b ? { body: b, size: b.byteLength } : null;
-  }
-  async delete(keys) { for (const k of [].concat(keys)) this.objects.delete(k); }
-}
-
 const ASSETS = {
   async fetch(req) {
     const path = new URL(req.url).pathname;
@@ -58,9 +49,9 @@ const ASSETS = {
   },
 };
 
-const ADMIN = 'dtthang';
+const ADMIN = 'admin-test';
 const ADMIN_PASSWORD = 'Quy-an-uong-test-2026!';
-const ADMIN_HASH = await hashPassword(ADMIN_PASSWORD);
+const ADMIN_HASH = await hashPassword(credentialString(ADMIN, ADMIN_PASSWORD));
 
 let env;
 let opts = {};
@@ -68,7 +59,7 @@ let cookie = '';
 let ip = '203.0.113.7';
 function makeEnv(vars = {}) {
   cookie = '';
-  return { DB: new FakeD1(), PHOTOS: new FakeR2(), ASSETS, ADMIN_USERNAME: ADMIN, ADMIN_PASSWORD_HASH: ADMIN_HASH, ...vars };
+  return { DB: new FakeD1(), ASSETS, ADMIN_CREDENTIAL_HASH: ADMIN_HASH, ...vars };
 }
 
 function req(path, { method = 'GET', json, body, headers = {} } = {}) {
@@ -86,9 +77,10 @@ const post = async (json) => (await req('/api/entries', { method: 'POST', json }
 const gop = (over = {}) => ({ kind: 'gop', date: '2026-03-01', amount: 500_000, note: '', person: 'Lan', ...over });
 const chi = (over = {}) => ({ kind: 'chi', date: '2026-03-15', amount: 850_000, note: 'Lẩu Thái', person: '', ...over });
 const upload = (id, buf, type) => req(`/api/entries/${id}/photos`, { method: 'POST', body: buf, headers: { 'Content-Type': type } });
+const photoRows = () => env.DB.sql.prepare('SELECT COUNT(*) AS n FROM photos').get().n;
 const auditRows = () => env.DB.sql.prepare('SELECT action, actor, detail FROM audit ORDER BY seq').all();
 
-describe('Worker: nghiệp vụ trên D1 + R2 (admin đã đăng nhập)', () => {
+describe('Worker: nghiệp vụ trên D1 (admin đã đăng nhập)', () => {
   beforeEach(async () => {
     env = makeEnv();
     opts = {};
@@ -137,7 +129,7 @@ describe('Worker: nghiệp vụ trên D1 + R2 (admin đã đăng nhập)', () =>
     assert.equal(gone.status, 404);
   });
 
-  test('tải, xem, gỡ ảnh; ảnh lưu trên R2 với khóa do máy chủ đặt', async () => {
+  test('tải, xem, gỡ ảnh; ảnh lưu trong D1 và đọc lại đúng từng byte', async () => {
     const e = await post(chi());
     const up = await req(`/api/entries/${e.id}/photos`, { method: 'POST', body: PNG, headers: { 'Content-Type': 'image/png', 'X-File-Name': encodeURIComponent('../../hoá đơn.png') } });
     assert.equal(up.status, 201);
@@ -145,17 +137,19 @@ describe('Worker: nghiệp vụ trên D1 + R2 (admin đã đăng nhập)', () =>
     assert.equal(after.version, 2, 'thêm ảnh tăng phiên bản');
     const photo = after.photos[0];
     assert.equal(photo.name, 'hoá đơn.png');
-    assert.deepEqual(Object.keys(photo).sort(), ['id', 'name', 'size'], 'không lộ khóa lưu trữ');
-    assert.ok([...env.PHOTOS.objects.keys()].every((k) => /^photos\/[0-9a-f-]{36}\.png$/.test(k)));
+    assert.deepEqual(Object.keys(photo).sort(), ['id', 'name', 'size'], 'không lộ dữ liệu lưu trữ');
     const img = await req(`/api/photos/${photo.id}`);
     assert.equal(img.status, 200);
+    assert.deepEqual(new Uint8Array(await img.clone().arrayBuffer()), PNG);
+    const listed = await (await req('/api/entries')).json();
+    assert.ok(!JSON.stringify(listed).includes('"data"'), 'danh sách không kèm dữ liệu ảnh');
     assert.equal(img.headers.get('content-type'), 'image/png');
     assert.equal(img.headers.get('x-content-type-options'), 'nosniff');
     assert.match(img.headers.get('content-security-policy'), /sandbox/);
     const del = await req(`/api/entries/${e.id}/photos/${photo.id}`, { method: 'DELETE' });
     assert.equal(del.status, 200);
     assert.equal((await del.json()).version, 3);
-    assert.equal(env.PHOTOS.objects.size, 0);
+    assert.equal(photoRows(), 0);
     assert.equal((await req(`/api/photos/${photo.id}`)).status, 404);
     assert.equal((await req(`/api/entries/${e.id}/photos/${photo.id}`, { method: 'DELETE' })).status, 404);
   });
@@ -167,22 +161,30 @@ describe('Worker: nghiệp vụ trên D1 + R2 (admin đã đăng nhập)', () =>
     assert.equal((await upload(e.id, JPEG, 'image/png')).status, 415);
     assert.equal((await upload(e.id, new TextEncoder().encode('<svg/>'), 'image/svg+xml')).status, 415);
     assert.equal((await upload(e.id, new Uint8Array(5 * 1024 * 1024 + 10), 'image/jpeg')).status, 413);
+    const big = new Uint8Array(1_800_000);
+    big.set(JPEG);
+    const over = new Uint8Array(1_800_001);
+    over.set(JPEG);
+    assert.equal((await upload(e.id, over, 'image/jpeg')).status, 413, 'quá 1,8 MB (giới hạn hàng của D1)');
+    const okBig = await upload(e.id, big, 'image/jpeg');
+    assert.equal(okBig.status, 201, 'đúng 1,8 MB vẫn nhận');
+    const bigId = (await okBig.json()).photos[0].id;
+    assert.equal((await req(`/api/entries/${e.id}/photos/${bigId}`, { method: 'DELETE' })).status, 200);
     for (let i = 0; i < 6; i++) assert.equal((await upload(e.id, JPEG, 'image/jpeg')).status, 201);
     assert.equal((await upload(e.id, JPEG, 'image/jpeg')).status, 409);
-    assert.equal(env.PHOTOS.objects.size, 6, 'ảnh bị từ chối không để lại tệp trên R2');
+    assert.equal(photoRows(), 6, 'ảnh bị từ chối không được lưu');
     assert.equal((await upload('00000000-0000-4000-8000-000000000000', JPEG, 'image/jpeg')).status, 404);
   });
 
-  test('xóa khoản cần đúng phiên bản và xóa luôn ảnh trên R2', async () => {
+  test('xóa khoản cần đúng phiên bản và xóa luôn ảnh', async () => {
     const e = await post(chi());
     const withPhoto = await (await upload(e.id, JPEG, 'image/jpeg')).json();
     assert.equal((await req(`/api/entries/${e.id}?version=1`, { method: 'DELETE' })).status, 409);
-    assert.equal(env.PHOTOS.objects.size, 1, 'xóa sai phiên bản không đụng tới ảnh');
+    assert.equal(photoRows(), 1, 'xóa sai phiên bản không đụng tới ảnh');
     assert.equal((await req(`/api/entries/${e.id}`, { method: 'DELETE' })).status, 400);
     assert.equal((await req(`/api/entries/${e.id}?version=${withPhoto.version}`, { method: 'DELETE' })).status, 204);
     assert.equal((await req(`/api/entries/${e.id}`)).status, 404);
-    assert.equal(env.PHOTOS.objects.size, 0);
-    assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM photos').get().n, 0);
+    assert.equal(photoRows(), 0);
     assert.ok(auditRows().some((r) => r.action === 'delete'));
   });
 
@@ -262,7 +264,7 @@ describe('Worker: đăng nhập Cloudflare Access', () => {
     assert.equal(res.status, 200);
     cookie = res.headers.get('set-cookie').split(';')[0];
     assert.equal((await withToken(token, { method: 'POST', json: gop() })).status, 201);
-    assert.ok(auditRows().some((r) => r.action === 'create' && r.actor === 'dtthang (lan@example.com)'));
+    assert.ok(auditRows().some((r) => r.action === 'create' && r.actor === 'admin (lan@example.com)'));
   });
 
   test('cookie admin không vượt qua được Access', async () => {
@@ -326,7 +328,7 @@ describe('Worker: tài khoản admin', () => {
     assert.equal((await req(`/api/entries/${e.id}`)).status, 200);
     assert.equal((await req(`/api/photos/${up.photos[0].id}`)).status, 200);
     const s = await (await req('/api/session')).json();
-    assert.deepEqual(s, { admin: false, username: null, loginEnabled: true });
+    assert.deepEqual(s, { admin: false, loginEnabled: true });
     const attempts = [
       req('/api/entries', { method: 'POST', json: gop() }),
       req(`/api/entries/${e.id}`, { method: 'PUT', json: { ...chi({ amount: 1 }), version: up.version } }),
@@ -353,22 +355,25 @@ describe('Worker: tài khoản admin', () => {
     const rows = env.DB.sql.prepare('SELECT * FROM sessions').all();
     assert.equal(rows.length, 1);
     assert.ok(!JSON.stringify(rows).includes(token), 'không lưu token gốc');
-    assert.deepEqual(await (await req('/api/session')).json(), { admin: true, username: 'dtthang', loginEnabled: true });
+    const session = await (await req('/api/session')).json();
+    assert.deepEqual(session, { admin: true, loginEnabled: true }, 'không trả tên đăng nhập ra ngoài');
     assert.equal((await req('/api/entries', { method: 'POST', json: gop() })).status, 201);
-    assert.ok(auditRows().some((r) => r.action === 'create' && r.actor === 'dtthang'));
+    assert.ok(auditRows().some((r) => r.action === 'create' && r.actor === 'admin'));
+    assert.ok(!JSON.stringify(rows).includes(ADMIN), 'không lưu tên đăng nhập');
+    assert.ok(!auditRows().some((r) => JSON.stringify(r).includes(ADMIN)), 'nhật ký không chứa tên đăng nhập');
   });
 
   test('sai tên hoặc sai mật khẩu: cùng một thông báo, không có cookie', async () => {
-    const a = await login('dtthang', 'sai-mat-khau-123');
+    const a = await login(ADMIN, 'sai-mat-khau-123');
     const b = await login('admin', ADMIN_PASSWORD);
-    const c = await login('DTTHANG', ADMIN_PASSWORD);
+    const c = await login(ADMIN.toUpperCase(), ADMIN_PASSWORD);
     for (const r of [a, b, c]) {
       assert.equal(r.status, 401);
       assert.equal(r.headers.get('set-cookie'), null);
     }
     assert.equal((await a.json()).error, (await b.json()).error);
     assert.equal((await login('', '')).status, 400);
-    assert.equal((await login('dtthang', 'x'.repeat(129))).status, 400);
+    assert.equal((await login(ADMIN, 'x'.repeat(129))).status, 400);
   });
 
   test('sai 5 lần thì khóa IP đó 15 phút, kể cả khi nhập đúng; IP khác vẫn vào được', async () => {
@@ -403,29 +408,35 @@ describe('Worker: tài khoản admin', () => {
     assert.equal((await req('/api/entries', { method: 'POST', json: gop() })).status, 401, 'không hoạt động quá lâu');
 
     await login();
-    env.ADMIN_PASSWORD_HASH = await hashPassword('Mat-khau-moi-hoan-toan-2027');
+    env.ADMIN_CREDENTIAL_HASH = await hashPassword(credentialString(ADMIN, 'Mat-khau-moi-hoan-toan-2027'));
     assert.equal((await req('/api/entries', { method: 'POST', json: gop() })).status, 401, 'đổi mật khẩu');
     assert.equal((await login()).status, 401, 'mật khẩu cũ hết hiệu lực');
   });
 
-  test('chưa cài mật khẩu admin: không ai ghi được, đăng nhập báo 503', async () => {
-    env = makeEnv({ ADMIN_PASSWORD_HASH: '' });
-    assert.equal((await login()).status, 503);
+  test('secret cấu hình sai: không ai ghi được, đăng nhập báo 503 (không quay về tài khoản dựng sẵn)', async () => {
+    env = makeEnv({ ADMIN_CREDENTIAL_HASH: 'plain-text-password' });
+    assert.equal((await login(ADMIN, 'plain-text-password')).status, 503);
     assert.equal((await req('/api/entries', { method: 'POST', json: gop() })).status, 401);
-    assert.deepEqual(await (await req('/api/session')).json(), { admin: false, username: null, loginEnabled: false });
-    env = makeEnv({ ADMIN_PASSWORD_HASH: 'plain-text-password' });
-    assert.equal((await login(ADMIN, 'plain-text-password')).status, 503, 'không chấp nhận mật khẩu dạng chữ thường');
+    assert.deepEqual(await (await req('/api/session')).json(), { admin: false, loginEnabled: false });
+  });
+
+  test('không đặt secret thì dùng tài khoản dựng sẵn (chỉ có hash trong code)', async () => {
+    env = makeEnv({ ADMIN_CREDENTIAL_HASH: '' });
+    assert.ok(parseHash(BUILTIN_ADMIN_CREDENTIAL), 'hash dựng sẵn hợp lệ');
+    assert.deepEqual(await (await req('/api/session')).json(), { admin: false, loginEnabled: true });
+    assert.equal((await login(ADMIN, ADMIN_PASSWORD)).status, 401, 'tài khoản test không mở được tài khoản dựng sẵn');
   });
 
   test('chính sách mật khẩu và băm PBKDF2', async () => {
-    for (const weak of ['123456', '1234567', 'password', 'Password1', '11111111', '12345678901', 'dtthang2026']) {
-      assert.ok(passwordProblem(weak, 'dtthang'), weak);
+    for (const weak of ['123456', '1234567', 'password', 'Password1', '11111111', '12345678901', 'admin-test2026']) {
+      assert.ok(passwordProblem(weak, ADMIN), weak);
     }
-    assert.equal(passwordProblem('Lau-thai-co-ba-2026', 'dtthang'), null);
+    assert.equal(passwordProblem('Lau-thai-co-ba-2026', ADMIN), null);
     const parsed = parseHash(ADMIN_HASH);
     assert.ok(parsed);
-    assert.equal(await verifyPassword(ADMIN_PASSWORD, parsed), true);
-    assert.equal(await verifyPassword(`${ADMIN_PASSWORD} `, parsed), false);
-    assert.notEqual(await hashPassword(ADMIN_PASSWORD), ADMIN_HASH, 'mỗi lần băm có salt mới');
+    assert.equal(await verifyPassword(credentialString(ADMIN, ADMIN_PASSWORD), parsed), true);
+    assert.equal(await verifyPassword(credentialString(ADMIN, `${ADMIN_PASSWORD} `), parsed), false);
+    assert.equal(await verifyPassword(credentialString('khac', ADMIN_PASSWORD), parsed), false);
+    assert.notEqual(await hashPassword(credentialString(ADMIN, ADMIN_PASSWORD)), ADMIN_HASH, 'mỗi lần băm có salt mới');
   });
 });

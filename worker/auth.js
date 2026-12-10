@@ -1,10 +1,13 @@
-// Admin sign-in for the Worker: one account (ADMIN_USERNAME) whose PBKDF2 hash is the
-// ADMIN_PASSWORD_HASH secret. Sessions are random tokens in an HttpOnly cookie; only their
-// SHA-256 is stored in D1, so a database leak does not hand out live sessions.
+// Admin sign-in for the Worker. There is one admin account, stored only as a salted PBKDF2 hash of
+// "username\npassword" (built in, or the ADMIN_CREDENTIAL_HASH secret), so neither the username nor
+// the password appears in code, config, responses or logs. Sessions are random tokens in an HttpOnly
+// cookie; only their SHA-256 is stored in D1, so a database leak does not hand out live sessions.
 import { HttpError } from '../lib/validate.js';
-import { parseHash, verifyPassword, PASSWORD_MAX } from '../lib/password.js';
+import { parseHash, verifyPassword, credentialString, PASSWORD_MAX } from '../lib/password.js';
+import { BUILTIN_ADMIN_CREDENTIAL } from './admin-credential.js';
 
 export const COOKIE = '__Host-quy_sid';
+export const ADMIN_ROLE = 'admin';
 const SESSION_ABSOLUTE_MS = 12 * 60 * 60 * 1000;
 const SESSION_IDLE_MS = 2 * 60 * 60 * 1000;
 const TOUCH_EVERY_MS = 5 * 60 * 1000;
@@ -33,11 +36,11 @@ const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart
 const sha256 = async (s) => hex(await crypto.subtle.digest('SHA-256', enc.encode(s)));
 const b64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
+/** The secret, when set, replaces the built-in credential. A malformed secret disables login (fails closed). */
 export function adminConfig(env) {
-  const username = String(env.ADMIN_USERNAME || '').trim();
-  const parsed = parseHash(env.ADMIN_PASSWORD_HASH);
-  if (!username || !parsed) return null;
-  return { username, parsed, raw: String(env.ADMIN_PASSWORD_HASH).trim() };
+  const raw = String(env.ADMIN_CREDENTIAL_HASH || BUILTIN_ADMIN_CREDENTIAL || '').trim();
+  const parsed = parseHash(raw);
+  return parsed ? { parsed, raw } : null;
 }
 
 function readCookie(request) {
@@ -63,16 +66,16 @@ export class Auth {
     return (await sha256(this.cfg.raw)).slice(0, 32);
   }
 
-  /** The signed-in admin's username, or null. Expired/idle/stale sessions are deleted. */
+  /** 'admin' when the request carries a live admin session, else null. Expired/idle/stale sessions are deleted. */
   async current(request, now = Date.now()) {
     const token = readCookie(request);
     if (!this.cfg || !token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
     const idHash = await sha256(token);
     const row = await this.db.prepare('SELECT username, pw_fp, last_seen, expires_at FROM sessions WHERE id_hash = ?').bind(idHash).first();
     if (!row) return null;
-    // A changed password or username ends every existing session.
+    // A changed credential ends every existing session.
     const valid = row.expires_at > now && row.last_seen + SESSION_IDLE_MS > now
-      && row.username === this.cfg.username && row.pw_fp === await this.#fingerprint();
+      && row.username === ADMIN_ROLE && row.pw_fp === await this.#fingerprint();
     if (!valid) {
       await this.db.prepare('DELETE FROM sessions WHERE id_hash = ?').bind(idHash).run();
       return null;
@@ -101,9 +104,9 @@ export class Auth {
     await this.db.batch([`ip:${ip}`, 'all'].map((k) => this.db.prepare(sql).bind(k, now, WINDOW_MS, now, WINDOW_MS, now)));
   }
 
-  /** Returns { username, cookie } on success; throws HttpError otherwise. */
+  /** Returns { cookie } on success; throws HttpError otherwise. */
   async login(body, ip, now = Date.now()) {
-    if (!this.cfg) throw new HttpError(503, 'Chưa cài mật khẩu admin trên máy chủ (ADMIN_PASSWORD_HASH).');
+    if (!this.cfg) throw new HttpError(503, 'Tài khoản admin trên máy chủ bị cấu hình sai (ADMIN_CREDENTIAL_HASH).');
     const username = typeof body?.username === 'string' ? body.username.trim() : '';
     const password = typeof body?.password === 'string' ? body.password : '';
     if (!username || !password || username.length > 60 || password.length > PASSWORD_MAX) {
@@ -113,9 +116,8 @@ export class Auth {
     if (fails.ip >= MAX_FAILS_PER_IP || fails.all >= MAX_FAILS_TOTAL) {
       throw new HttpError(429, 'Nhập sai quá nhiều lần. Đợi 15 phút rồi thử lại.');
     }
-    // Always run PBKDF2 so a wrong username takes as long as a wrong password.
-    const passwordOk = await verifyPassword(password, this.cfg.parsed);
-    if (!passwordOk || username !== this.cfg.username) {
+    // Username and password are checked together in one PBKDF2 run, so neither can be probed alone.
+    if (!(await verifyPassword(credentialString(username, password), this.cfg.parsed))) {
       await this.#recordFailure(ip, now);
       throw new HttpError(401, 'Sai tên đăng nhập hoặc mật khẩu.');
     }
@@ -125,9 +127,9 @@ export class Auth {
     await this.db.batch([
       this.db.prepare('DELETE FROM sessions WHERE expires_at <= ? OR last_seen <= ?').bind(now, now - SESSION_IDLE_MS),
       this.db.prepare('INSERT INTO sessions (id_hash, username, pw_fp, created_at, last_seen, expires_at) VALUES (?, ?, ?, ?, ?, ?)')
-        .bind(await sha256(token), username, await this.#fingerprint(), now, now, now + SESSION_ABSOLUTE_MS),
+        .bind(await sha256(token), ADMIN_ROLE, await this.#fingerprint(), now, now, now + SESSION_ABSOLUTE_MS),
     ]);
-    return { username, cookie: sessionCookie(token, SESSION_ABSOLUTE_MS / 1000) };
+    return { cookie: sessionCookie(token, SESSION_ABSOLUTE_MS / 1000) };
   }
 
   async logout(request) {
