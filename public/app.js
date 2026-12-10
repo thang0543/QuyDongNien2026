@@ -77,7 +77,7 @@ function toast(message, { error = false } = {}) {
 }
 
 // ---------- State & loading ----------
-const state = { month: '', kind: '', q: '', person: '', names: [], token: 0 };
+const state = { month: '', kind: '', q: '', person: '', names: [], token: 0, admin: false, username: null, loginEnabled: false };
 
 async function load() {
   const token = ++state.token;
@@ -96,6 +96,84 @@ async function load() {
   } catch (err) {
     if (token === state.token) toast(err.message, { error: true });
   }
+}
+
+// ---------- Admin session ----------
+function renderAuth() {
+  $('#adminActions').hidden = !state.admin;
+  const btn = $('#authBtn');
+  btn.hidden = !state.loginEnabled;
+  btn.textContent = state.admin ? `Đăng xuất (${state.username})` : 'Admin đăng nhập';
+}
+
+async function loadSession() {
+  try {
+    const s = await api('/api/session');
+    Object.assign(state, { admin: s.admin, username: s.username, loginEnabled: s.loginEnabled });
+  } catch {
+    Object.assign(state, { admin: false, username: null });
+  }
+  renderAuth();
+}
+
+function openLogin() {
+  const f = $('#loginForm');
+  f.reset();
+  $('#lError').hidden = true;
+  $('#login').showModal();
+  f.username.focus();
+}
+
+async function submitLogin(e) {
+  e.preventDefault();
+  const f = $('#loginForm');
+  const btn = $('#lSubmit');
+  if (btn.disabled) return;
+  if (!f.username.value.trim() || !f.password.value) {
+    $('#lError').textContent = 'Nhập tên đăng nhập và mật khẩu.';
+    $('#lError').hidden = false;
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const s = await api('/api/login', { method: 'POST', json: { username: f.username.value.trim(), password: f.password.value } });
+    Object.assign(state, { admin: s.admin, username: s.username, loginEnabled: s.loginEnabled });
+    renderAuth();
+    $('#login').close();
+    toast(`Đã đăng nhập: ${s.username}.`);
+  } catch (err) {
+    f.password.value = '';
+    $('#lError').textContent = err.message;
+    $('#lError').hidden = false;
+    f.password.focus();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function logout() {
+  try {
+    await api('/api/logout', { method: 'POST' });
+  } catch (err) {
+    toast(err.message, { error: true });
+  }
+  await loadSession();
+  toast('Đã đăng xuất.');
+}
+
+function setupAuth() {
+  $('#authBtn').addEventListener('click', () => (state.admin ? logout() : openLogin()));
+  $('#loginForm').addEventListener('submit', submitLogin);
+  $('#lClose').addEventListener('click', () => $('#login').close());
+}
+
+/** A write was refused because the session ended: refresh the UI and say so. */
+async function handleAuthError(err) {
+  if (err.status !== 401) return false;
+  await loadSession();
+  if ($('#entry').open) closeEntry(true);
+  toast(err.message, { error: true });
+  return true;
 }
 
 function renderKitty(data) {
@@ -283,7 +361,7 @@ function applyKind(kind) {
   const t = KIND_TEXT[kind];
   const f = form();
   $('#entry').classList.toggle('is-chi', kind === 'chi');
-  $('#eTitle').textContent = sheet.entry ? t.editTitle : t.title;
+  $('#eTitle').textContent = !state.admin ? (kind === 'gop' ? 'Chi tiết lần góp' : 'Chi tiết khoản chi') : sheet.entry ? t.editTitle : t.title;
   $('#eNoteLabel').textContent = t.note;
   f.note.placeholder = t.notePh;
   $('#ePersonLabel').textContent = t.person;
@@ -311,7 +389,7 @@ function renderThumbs() {
       h('button', { type: 'button', class: 'thumb-open', 'aria-label': `Xem ảnh ${p.name}`, onclick: () => openViewer(i) },
         h('img', { src: `/api/photos/${p.id}`, alt: '' })),
       removing ? h('span', { class: 'thumb-state', text: 'Sẽ bỏ khi lưu' }) : null,
-      h('button', {
+      !state.admin ? null : h('button', {
         type: 'button', class: 'thumb-remove',
         'aria-label': removing ? `Giữ lại ảnh ${p.name}` : `Bỏ ảnh ${p.name}`,
         text: removing ? '↺' : '×',
@@ -330,7 +408,7 @@ function renderThumbs() {
       })));
   });
   $('#eThumbs').replaceChildren(...items);
-  $('#eDrop').hidden = photoCount() >= MAX_PHOTOS;
+  $('#eDrop').hidden = !state.admin || photoCount() >= MAX_PHOTOS;
 }
 
 async function addFiles(files) {
@@ -367,7 +445,11 @@ function fillSheet() {
   f.person.value = e?.person || '';
   f.date.value = e ? e.date : todayIso();
   $('#names').replaceChildren(...state.names.map((n) => h('option', { value: n })));
-  $('#eDelete').hidden = !e;
+  const readOnly = !state.admin;
+  $('#entry').classList.toggle('is-readonly', readOnly);
+  $$('input:not([type="file"])', f).forEach((el) => { el.disabled = readOnly; });
+  $('#eSave').hidden = readOnly;
+  $('#eDelete').hidden = readOnly || !e;
   renderThumbs();
   clearError();
   sheet.initial = snapshot();
@@ -390,11 +472,11 @@ async function openEntry({ id, kind }) {
   fillSheet();
   const dlg = $('#entry');
   if (!dlg.open) dlg.showModal();
-  form().amount.focus();
+  (state.admin ? form().amount : $('#eClose')).focus();
 }
 
 function closeEntry(force = false) {
-  if (!force && isDirty() && !confirm('Có thay đổi chưa lưu. Đóng và bỏ các thay đổi này?')) return;
+  if (!force && state.admin && isDirty() && !confirm('Có thay đổi chưa lưu. Đóng và bỏ các thay đổi này?')) return;
   resetPending();
   $('#entry').close();
 }
@@ -413,7 +495,7 @@ function validate() {
 
 async function save(e) {
   e.preventDefault();
-  if (sheet.busy) return;
+  if (sheet.busy || !state.admin) return;
   clearError();
   const problems = validate();
   if (problems.length) {
@@ -450,6 +532,7 @@ async function save(e) {
     toast('Đã lưu.');
     load();
   } catch (err) {
+    if (await handleAuthError(err)) return;
     if (sheet.entry) {
       $('#eDelete').hidden = false;
       sheet.initial = snapshot();
@@ -478,6 +561,7 @@ async function removeEntry() {
     toast('Đã xóa.');
     load();
   } catch (err) {
+    if (await handleAuthError(err)) return;
     if (err.status === 409 && err.data?.current) {
       showError(err.message, [h('button', { type: 'button', text: 'Tải bản mới nhất', onclick: () => { sheet.entry = err.data.current; resetPending(); fillSheet(); } })]);
     } else {
@@ -550,4 +634,6 @@ function setupViewer() {
 setupFilters();
 setupSheet();
 setupViewer();
+setupAuth();
+loadSession();
 load();

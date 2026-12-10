@@ -5,6 +5,7 @@ import {
 } from '../lib/validate.js';
 import { D1Store } from './d1-store.js';
 import { AuthError, accessConfig, verifyAccessJwt } from './access.js';
+import { Auth, AUTH_SCHEMA } from './auth.js';
 
 const STATIC_PATHS = new Set(['/', '/index.html', '/app.css', '/app.js', '/favicon.svg']);
 
@@ -89,7 +90,7 @@ function getStore(env) {
   if (!env.DB || !env.PHOTOS) throw new Error('Thiếu binding DB (D1) hoặc PHOTOS (R2) trong wrangler.jsonc');
   let ready = stores.get(env.DB);
   if (!ready) {
-    ready = new D1Store(env.DB, env.PHOTOS).init().catch((err) => {
+    ready = new D1Store(env.DB, env.PHOTOS).init(AUTH_SCHEMA).catch((err) => {
       stores.delete(env.DB);
       throw err;
     });
@@ -103,28 +104,28 @@ async function reject(store, request, actor, reason, status, message) {
   throw new HttpError(status, message);
 }
 
-/** Who is calling. Fails closed: with no Access configured the API refuses to serve data. */
-async function authenticate(request, env, store, opts) {
+/**
+ * Optional outer gate: when Cloudflare Access is configured, every API call needs its signed JWT.
+ * Without it, reading is public (the group's choice) and only writes need the admin session.
+ */
+async function checkAccess(request, env, store, opts) {
   const ip = request.headers.get('cf-connecting-ip') || 'unknown';
   let cfg;
   try {
     cfg = accessConfig(env);
   } catch (err) {
     console.error('Cấu hình Access sai:', err.message);
-    throw new HttpError(503, 'Máy chủ chưa cấu hình đăng nhập đúng. Báo người quản trị.');
+    throw new HttpError(503, 'Máy chủ cấu hình đăng nhập sai. Báo người quản trị.');
   }
-  if (!cfg) {
-    if (env.ALLOW_UNAUTHENTICATED === 'true') return `anon@${ip}`;
-    throw new HttpError(503, 'Máy chủ chưa bật đăng nhập (Cloudflare Access), nên tạm khóa dữ liệu.');
-  }
+  if (!cfg) return null;
   try {
     return await verifyAccessJwt(request.headers.get('cf-access-jwt-assertion'), cfg, opts);
   } catch (err) {
     if (!(err instanceof AuthError)) {
-      console.error('Không kiểm tra được phiên đăng nhập:', err?.message);
+      console.error('Không kiểm tra được phiên Access:', err?.message);
       throw new HttpError(503, 'Không kiểm tra được đăng nhập. Thử lại sau.');
     }
-    await reject(store, request, `unknown@${ip}`, `auth:${err.message}`, 401, 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Tải lại trang để đăng nhập.');
+    await reject(store, request, `unknown@${ip}`, `access:${err.message}`, 401, 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Tải lại trang để đăng nhập.');
   }
 }
 
@@ -143,8 +144,44 @@ async function guardWrite(request, store, actor) {
 
 async function handleApi(request, env, url, opts) {
   const store = await getStore(env);
-  const actor = await authenticate(request, env, store, opts);
-  await guardWrite(request, store, actor);
+  const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+  const accessEmail = await checkAccess(request, env, store, opts);
+  await guardWrite(request, store, accessEmail || `anon@${ip}`);
+  const auth = new Auth(env.DB, env);
+
+  if (url.pathname === '/api/session' && request.method === 'GET') {
+    const admin = await auth.current(request);
+    return json(200, { admin: Boolean(admin), username: admin || null, loginEnabled: Boolean(auth.cfg) });
+  }
+  if (url.pathname === '/api/login' && request.method === 'POST') {
+    let result;
+    try {
+      result = await auth.login(await readJson(request), ip);
+    } catch (err) {
+      if (err instanceof HttpError && (err.status === 401 || err.status === 429)) {
+        await store.audit('login.fail', `anon@${ip}`, { status: err.status });
+      }
+      throw err;
+    }
+    await store.audit('login', result.username, { ip });
+    const res = json(200, { admin: true, username: result.username, loginEnabled: true });
+    res.headers.append('Set-Cookie', result.cookie);
+    return res;
+  }
+  if (url.pathname === '/api/logout' && request.method === 'POST') {
+    const admin = await auth.current(request);
+    const cookie = await auth.logout(request);
+    if (admin) await store.audit('logout', admin, { ip });
+    return new Response(null, { status: 204, headers: headers({ 'Cache-Control': 'no-store', 'Set-Cookie': cookie }) });
+  }
+
+  // Reads are open; every change to the ledger needs the admin session.
+  let actor = accessEmail || `anon@${ip}`;
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    const admin = await auth.current(request);
+    if (!admin) await reject(store, request, actor, 'not-admin', 401, 'Chỉ admin được thêm, sửa, xóa. Đăng nhập để tiếp tục.');
+    actor = accessEmail ? `${admin} (${accessEmail})` : admin;
+  }
 
   const parts = url.pathname.split('/').filter(Boolean).slice(1); // drop "api"
   const [resource, id, sub, subId] = parts;

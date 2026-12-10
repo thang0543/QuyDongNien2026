@@ -363,3 +363,14 @@ button, input, select { font: inherit; color: inherit; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ---------- Admin sign-in ---------- */
+.top-end { display: flex; align-items: center; gap: 0.75rem; }
+.link-btn {
+  border: 0; background: none; padding: 0.25rem 0; font: inherit; font-size: 0.875rem; font-weight: 600;
+  color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; cursor: pointer;
+}
+.link-btn:hover { color: var(--ink); }
+.sheet-note { margin: -0.25rem 0 1rem; font-size: 0.875rem; color: var(--ink-2); }
+.field input:disabled { background: var(--paper); color: var(--ink); opacity: 1; }
+.sheet-dialog.is-readonly .seg-wide input:disabled + span { cursor: default; }

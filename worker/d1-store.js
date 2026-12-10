@@ -51,8 +51,8 @@ export class D1Store {
     this.bucket = bucket;
   }
 
-  async init() {
-    await this.db.batch(SCHEMA.map((sql) => this.db.prepare(sql)));
+  async init(extraSchema = []) {
+    await this.db.batch([...SCHEMA, ...extraSchema].map((sql) => this.db.prepare(sql)));
     return this;
   }
 
