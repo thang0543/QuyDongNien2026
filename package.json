@@ -1,13 +1,20 @@
-﻿{
+{
   "name": "quy-an-uong",
   "version": "1.0.0",
   "private": true,
   "description": "Quỹ ăn uống của nhóm bạn: góp tiền, ghi khoản chi, lưu ảnh hóa đơn",
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "start": "node server.js",
     "seed": "node scripts/seed.js",
-    "test": "node --test \"test/*.test.js\""
+    "test": "node --test \"test/*.test.js\"",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "4.172.1"
   }
 }

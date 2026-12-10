@@ -1,0 +1,41 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Must match the Worker's name in the Cloudflare dashboard.
+  "name": "quydongniendtt2026",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+
+  // public/ is served through the Worker (run_worker_first) so every page gets the security headers.
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+
+  // Records (D1) and receipt photos (R2). With no database_id, `wrangler deploy` creates
+  // them on the first deploy and reuses them afterwards. Tables are created by the Worker.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "quy-an-uong"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "PHOTOS",
+      "bucket_name": "quy-an-uong-photos"
+    }
+  ],
+
+  // Cloudflare Access (Zero Trust). The API refuses to serve data until both are set.
+  // ACCESS_TEAM_DOMAIN: e.g. "ten-nhom.cloudflareaccess.com"
+  // ACCESS_AUD: the Application Audience (AUD) tag of the Access application (64 hex chars).
+  "vars": {
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": ""
+  },
+
+  "observability": { "enabled": true }
+}
