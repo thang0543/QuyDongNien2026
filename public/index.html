@@ -15,10 +15,13 @@
   <main class="page">
     <header class="top">
       <h1>Quỹ ăn uống</h1>
-      <label class="scope">
-        <span class="sr-only">Xem theo</span>
-        <select id="month"></select>
-      </label>
+      <div class="top-end">
+        <label class="scope">
+          <span class="sr-only">Xem theo</span>
+          <select id="month"></select>
+        </label>
+        <button type="button" class="link-btn" id="authBtn" hidden>Admin</button>
+      </div>
     </header>
 
     <section class="kitty" aria-labelledby="balanceLabel">
@@ -29,7 +32,7 @@
         <div><dt><i class="key key-gop" aria-hidden="true"></i>Đã góp</dt><dd id="sumGop">—</dd></div>
         <div><dt><i class="key key-chi" aria-hidden="true"></i>Đã chi</dt><dd id="sumChi">—</dd></div>
       </dl>
-      <div class="actions">
+      <div class="actions" id="adminActions" hidden>
         <button type="button" class="btn btn-gop" data-new="gop">Góp tiền</button>
         <button type="button" class="btn btn-chi" data-new="chi">Ghi khoản chi</button>
       </div>
@@ -112,6 +115,29 @@
         <button type="button" class="btn btn-text-danger" id="eDelete" hidden>Xóa khoản này</button>
         <span class="spacer"></span>
         <button type="submit" class="btn btn-ink" id="eSave">Lưu</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="login" class="sheet-dialog" aria-labelledby="lTitle">
+    <form id="loginForm" class="sheet" novalidate>
+      <div class="sheet-head">
+        <h2 id="lTitle">Đăng nhập admin</h2>
+        <button type="button" class="icon-btn" id="lClose" aria-label="Đóng">×</button>
+      </div>
+      <p class="sheet-note">Chỉ admin được thêm, sửa, xóa khoản góp và chi. Mọi người khác chỉ xem.</p>
+      <label class="field">
+        <span>Tên đăng nhập</span>
+        <input name="username" maxlength="60" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      </label>
+      <label class="field">
+        <span>Mật khẩu</span>
+        <input name="password" type="password" maxlength="128" autocomplete="current-password" required>
+      </label>
+      <p class="form-error" id="lError" role="alert" hidden></p>
+      <div class="sheet-foot">
+        <span class="spacer"></span>
+        <button type="submit" class="btn btn-ink" id="lSubmit">Đăng nhập</button>
       </div>
     </form>
   </dialog>

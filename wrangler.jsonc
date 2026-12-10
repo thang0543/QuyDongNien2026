@@ -29,10 +29,12 @@
     }
   ],
 
-  // Cloudflare Access (Zero Trust). The API refuses to serve data until both are set.
-  // ACCESS_TEAM_DOMAIN: e.g. "ten-nhom.cloudflareaccess.com"
-  // ACCESS_AUD: the Application Audience (AUD) tag of the Access application (64 hex chars).
+  // Admin account: only this user can add, edit or delete. Its password hash is NOT here:
+  // set it as the secret ADMIN_PASSWORD_HASH (npm run hash-password, then Cloudflare dashboard
+  // -> Worker -> Settings -> Variables and Secrets, type "Secret").
+  // Optional Cloudflare Access: when both ACCESS_* are set, even reading needs an Access login.
   "vars": {
+    "ADMIN_USERNAME": "dtthang",
     "ACCESS_TEAM_DOMAIN": "",
     "ACCESS_AUD": ""
   },

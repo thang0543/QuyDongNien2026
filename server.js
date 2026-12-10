@@ -124,6 +124,11 @@ export async function createApp({
     const [resource, id, sub, subId] = parts;
     const actor = actorOf(req);
 
+    // This server only listens on the local machine, so whoever uses it is the admin.
+    if (resource === 'session' && parts.length === 1 && req.method === 'GET') {
+      return sendJson(res, 200, { admin: true, username: null, loginEnabled: false });
+    }
+
     if (resource === 'entries') {
       if (id !== undefined && !UUID_RE.test(id)) throw new HttpError(404, 'Không tìm thấy khoản này.');
       if (parts.length === 1) {

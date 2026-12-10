@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { handle } from '../worker/index.js';
 import { _resetKeyCacheForTests } from '../worker/access.js';
+import { hashPassword, parseHash, verifyPassword, passwordProblem } from '../lib/password.js';
 
 const ORIGIN = 'https://quy.example.workers.dev';
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...new Array(64).fill(1)]);
@@ -57,16 +58,29 @@ const ASSETS = {
   },
 };
 
+const ADMIN = 'dtthang';
+const ADMIN_PASSWORD = 'Quy-an-uong-test-2026!';
+const ADMIN_HASH = await hashPassword(ADMIN_PASSWORD);
+
 let env;
 let opts = {};
-function makeEnv(vars = { ALLOW_UNAUTHENTICATED: 'true' }) {
-  return { DB: new FakeD1(), PHOTOS: new FakeR2(), ASSETS, ...vars };
+let cookie = '';
+let ip = '203.0.113.7';
+function makeEnv(vars = {}) {
+  cookie = '';
+  return { DB: new FakeD1(), PHOTOS: new FakeR2(), ASSETS, ADMIN_USERNAME: ADMIN, ADMIN_PASSWORD_HASH: ADMIN_HASH, ...vars };
 }
 
 function req(path, { method = 'GET', json, body, headers = {} } = {}) {
-  const h = { 'X-Requested-With': 'quy-an-uong', ...headers };
+  const h = { 'X-Requested-With': 'quy-an-uong', 'CF-Connecting-IP': ip, ...(cookie ? { Cookie: cookie } : {}), ...headers };
   if (json !== undefined) h['Content-Type'] = 'application/json';
   return handle(new Request(ORIGIN + path, { method, headers: h, body: json !== undefined ? JSON.stringify(json) : body }), env, opts);
+}
+async function login(username = ADMIN, password = ADMIN_PASSWORD, extra = {}) {
+  const res = await req('/api/login', { method: 'POST', json: { username, password }, ...extra });
+  const set = res.headers.get('set-cookie');
+  if (res.status === 200) cookie = set.split(';')[0];
+  return res;
 }
 const post = async (json) => (await req('/api/entries', { method: 'POST', json })).json();
 const gop = (over = {}) => ({ kind: 'gop', date: '2026-03-01', amount: 500_000, note: '', person: 'Lan', ...over });
@@ -74,8 +88,12 @@ const chi = (over = {}) => ({ kind: 'chi', date: '2026-03-15', amount: 850_000, 
 const upload = (id, buf, type) => req(`/api/entries/${id}/photos`, { method: 'POST', body: buf, headers: { 'Content-Type': type } });
 const auditRows = () => env.DB.sql.prepare('SELECT action, actor, detail FROM audit ORDER BY seq').all();
 
-describe('Worker: nghiệp vụ trên D1 + R2', () => {
-  beforeEach(() => { env = makeEnv(); opts = {}; });
+describe('Worker: nghiệp vụ trên D1 + R2 (admin đã đăng nhập)', () => {
+  beforeEach(async () => {
+    env = makeEnv();
+    opts = {};
+    assert.equal((await login()).status, 200);
+  });
 
   test('góp và chi: quỹ còn, tổng theo tháng, theo người, mới nhất lên đầu', async () => {
     await post(gop({ person: 'Lan' }));
@@ -230,27 +248,29 @@ describe('Worker: đăng nhập Cloudflare Access', () => {
     _resetKeyCacheForTests();
   });
 
-  test('chưa cấu hình Access thì API khóa (503), trang vẫn mở', async () => {
-    env = makeEnv({});
+  test('Access cấu hình sai định dạng thì API khóa (503), trang vẫn mở', async () => {
+    env = makeEnv({ ACCESS_TEAM_DOMAIN: 'evil.example.com', ACCESS_AUD: AUD });
     assert.equal((await req('/api/entries')).status, 503);
     assert.equal((await req('/')).status, 200);
-    env = makeEnv({ ALLOW_UNAUTHENTICATED: 'false' });
-    assert.equal((await req('/api/entries')).status, 503);
-    env = makeEnv({ ACCESS_TEAM_DOMAIN: 'evil.example.com', ACCESS_AUD: AUD });
-    assert.equal((await req('/api/entries')).status, 503, 'tên miền Access sai định dạng không được dùng');
   });
 
-  test('token hợp lệ: được vào, nhật ký ghi email người dùng', async () => {
+  test('token hợp lệ: được xem; ghi vẫn cần admin; nhật ký ghi cả admin và email', async () => {
     const token = await sign();
     assert.equal((await withToken(token)).status, 200);
-    const created = await withToken(token, { method: 'POST', json: gop() });
-    assert.equal(created.status, 201);
-    assert.ok(auditRows().some((r) => r.action === 'create' && r.actor === 'lan@example.com'));
+    assert.equal((await withToken(token, { method: 'POST', json: gop() })).status, 401, 'Access thôi chưa đủ để ghi');
+    const res = await req('/api/login', { method: 'POST', json: { username: ADMIN, password: ADMIN_PASSWORD }, headers: { 'Cf-Access-Jwt-Assertion': token } });
+    assert.equal(res.status, 200);
+    cookie = res.headers.get('set-cookie').split(';')[0];
+    assert.equal((await withToken(token, { method: 'POST', json: gop() })).status, 201);
+    assert.ok(auditRows().some((r) => r.action === 'create' && r.actor === 'dtthang (lan@example.com)'));
   });
 
-  test('ALLOW_UNAUTHENTICATED không vượt qua được khi Access đã cấu hình', async () => {
-    env.ALLOW_UNAUTHENTICATED = 'true';
+  test('cookie admin không vượt qua được Access', async () => {
+    const token = await sign();
+    const res = await req('/api/login', { method: 'POST', json: { username: ADMIN, password: ADMIN_PASSWORD }, headers: { 'Cf-Access-Jwt-Assertion': token } });
+    cookie = res.headers.get('set-cookie').split(';')[0];
     assert.equal((await withToken(null)).status, 401);
+    assert.equal((await withToken(null, { method: 'POST', json: gop() })).status, 401);
   });
 
   test('từ chối token thiếu, sai chữ ký, sai aud/iss, hết hạn, alg lạ', async () => {
@@ -289,5 +309,123 @@ describe('Worker: đăng nhập Cloudflare Access', () => {
   test('không tải được khóa Access thì trả 503, không cho qua', async () => {
     opts = { fetchImpl: async () => new Response('down', { status: 502 }) };
     assert.equal((await withToken(await sign())).status, 503);
+  });
+});
+
+// ---- Admin account --------------------------------------------------------------------
+
+describe('Worker: tài khoản admin', () => {
+  beforeEach(() => { env = makeEnv(); opts = {}; ip = '203.0.113.7'; });
+
+  test('ai cũng xem được; chưa đăng nhập thì không thêm, sửa, xóa được', async () => {
+    assert.equal((await login()).status, 200);
+    const e = await post(chi());
+    const up = await (await upload(e.id, JPEG, 'image/jpeg')).json();
+    cookie = '';
+    assert.equal((await req('/api/entries')).status, 200);
+    assert.equal((await req(`/api/entries/${e.id}`)).status, 200);
+    assert.equal((await req(`/api/photos/${up.photos[0].id}`)).status, 200);
+    const s = await (await req('/api/session')).json();
+    assert.deepEqual(s, { admin: false, username: null, loginEnabled: true });
+    const attempts = [
+      req('/api/entries', { method: 'POST', json: gop() }),
+      req(`/api/entries/${e.id}`, { method: 'PUT', json: { ...chi({ amount: 1 }), version: up.version } }),
+      req(`/api/entries/${e.id}?version=${up.version}`, { method: 'DELETE' }),
+      upload(e.id, JPEG, 'image/jpeg'),
+      req(`/api/entries/${e.id}/photos/${up.photos[0].id}`, { method: 'DELETE' }),
+    ];
+    for (const res of await Promise.all(attempts)) assert.equal(res.status, 401);
+    const after = await (await req(`/api/entries/${e.id}`)).json();
+    assert.equal(after.version, up.version);
+    assert.equal(after.amount, 850_000);
+    assert.equal(after.photos.length, 1);
+    assert.equal((await (await req('/api/entries')).json()).total, 1);
+    assert.ok(auditRows().some((r) => r.action === 'security.reject' && JSON.parse(r.detail).reason === 'not-admin'));
+  });
+
+  test('đăng nhập đúng: cookie an toàn, phiên lưu dạng băm, /api/session báo admin', async () => {
+    const res = await login();
+    assert.equal(res.status, 200);
+    const set = res.headers.get('set-cookie');
+    assert.match(set, /^__Host-quy_sid=[A-Za-z0-9_-]{43};/);
+    for (const flag of ['Path=/', 'Secure', 'HttpOnly', 'SameSite=Strict']) assert.ok(set.includes(flag), flag);
+    const token = cookie.split('=')[1];
+    const rows = env.DB.sql.prepare('SELECT * FROM sessions').all();
+    assert.equal(rows.length, 1);
+    assert.ok(!JSON.stringify(rows).includes(token), 'không lưu token gốc');
+    assert.deepEqual(await (await req('/api/session')).json(), { admin: true, username: 'dtthang', loginEnabled: true });
+    assert.equal((await req('/api/entries', { method: 'POST', json: gop() })).status, 201);
+    assert.ok(auditRows().some((r) => r.action === 'create' && r.actor === 'dtthang'));
+  });
+
+  test('sai tên hoặc sai mật khẩu: cùng một thông báo, không có cookie', async () => {
+    const a = await login('dtthang', 'sai-mat-khau-123');
+    const b = await login('admin', ADMIN_PASSWORD);
+    const c = await login('DTTHANG', ADMIN_PASSWORD);
+    for (const r of [a, b, c]) {
+      assert.equal(r.status, 401);
+      assert.equal(r.headers.get('set-cookie'), null);
+    }
+    assert.equal((await a.json()).error, (await b.json()).error);
+    assert.equal((await login('', '')).status, 400);
+    assert.equal((await login('dtthang', 'x'.repeat(129))).status, 400);
+  });
+
+  test('sai 5 lần thì khóa IP đó 15 phút, kể cả khi nhập đúng; IP khác vẫn vào được', async () => {
+    for (let i = 0; i < 5; i++) assert.equal((await login(ADMIN, `sai-${i}-mat-khau`)).status, 401);
+    assert.equal((await login()).status, 429);
+    ip = '198.51.100.9';
+    assert.equal((await login()).status, 200);
+    assert.ok(auditRows().filter((r) => r.action === 'login.fail').length >= 6);
+  });
+
+  test('đăng nhập cần tiêu đề chống CSRF và cùng nguồn', async () => {
+    assert.equal((await login(ADMIN, ADMIN_PASSWORD, { headers: { 'X-Requested-With': '' } })).status, 403);
+    assert.equal((await login(ADMIN, ADMIN_PASSWORD, { headers: { Origin: 'https://evil.example' } })).status, 403);
+  });
+
+  test('đăng xuất, cookie giả, hết hạn, đổi mật khẩu đều làm mất quyền ghi', async () => {
+    await login();
+    const old = cookie;
+    assert.equal((await req('/api/logout', { method: 'POST' })).status, 204);
+    cookie = old;
+    assert.equal((await req('/api/entries', { method: 'POST', json: gop() })).status, 401, 'cookie sau khi đăng xuất');
+
+    cookie = `__Host-quy_sid=${'A'.repeat(43)}`;
+    assert.equal((await req('/api/entries', { method: 'POST', json: gop() })).status, 401, 'cookie giả');
+
+    await login();
+    env.DB.sql.exec('UPDATE sessions SET expires_at = 1');
+    assert.equal((await req('/api/entries', { method: 'POST', json: gop() })).status, 401, 'hết hạn tuyệt đối');
+
+    await login();
+    env.DB.sql.exec(`UPDATE sessions SET last_seen = ${Date.now() - 3 * 60 * 60 * 1000}`);
+    assert.equal((await req('/api/entries', { method: 'POST', json: gop() })).status, 401, 'không hoạt động quá lâu');
+
+    await login();
+    env.ADMIN_PASSWORD_HASH = await hashPassword('Mat-khau-moi-hoan-toan-2027');
+    assert.equal((await req('/api/entries', { method: 'POST', json: gop() })).status, 401, 'đổi mật khẩu');
+    assert.equal((await login()).status, 401, 'mật khẩu cũ hết hiệu lực');
+  });
+
+  test('chưa cài mật khẩu admin: không ai ghi được, đăng nhập báo 503', async () => {
+    env = makeEnv({ ADMIN_PASSWORD_HASH: '' });
+    assert.equal((await login()).status, 503);
+    assert.equal((await req('/api/entries', { method: 'POST', json: gop() })).status, 401);
+    assert.deepEqual(await (await req('/api/session')).json(), { admin: false, username: null, loginEnabled: false });
+    env = makeEnv({ ADMIN_PASSWORD_HASH: 'plain-text-password' });
+    assert.equal((await login(ADMIN, 'plain-text-password')).status, 503, 'không chấp nhận mật khẩu dạng chữ thường');
+  });
+
+  test('chính sách mật khẩu và băm PBKDF2', async () => {
+    for (const weak of ['123456', '1234567', 'password', 'Password1', '11111111', '12345678901', 'dtthang2026']) {
+      assert.ok(passwordProblem(weak, 'dtthang'), weak);
+    }
+    assert.equal(passwordProblem('Lau-thai-co-ba-2026', 'dtthang'), null);
+    const parsed = parseHash(ADMIN_HASH);
+    assert.ok(parsed);
+    assert.equal(await verifyPassword(ADMIN_PASSWORD, parsed), true);
+    assert.equal(await verifyPassword(`${ADMIN_PASSWORD} `, parsed), false);
+    assert.notEqual(await hashPassword(ADMIN_PASSWORD), ADMIN_HASH, 'mỗi lần băm có salt mới');
   });
 });
