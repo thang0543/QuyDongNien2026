@@ -1,0 +1,2 @@
+# Copy to .dev.vars for `npm run dev` only. Never set this on the deployed Worker.
+ALLOW_UNAUTHENTICATED=true

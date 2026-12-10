@@ -56,7 +56,7 @@ async function api(path, { method = 'GET', json, blob, headers = {} } = {}) {
   try {
     res = await fetch(path, init);
   } catch {
-    throw new ApiError(0, 'Không kết nối được máy chủ. Kiểm tra cửa sổ "npm start" còn chạy rồi thử lại.');
+    throw new ApiError(0, 'Không kết nối được máy chủ hoặc phiên đăng nhập đã hết. Tải lại trang rồi thử lại.');
   }
   if (res.status === 204) return null;
   let data = null;
