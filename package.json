@@ -1,0 +1,13 @@
+﻿{
+  "name": "quy-an-uong",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Quỹ ăn uống của nhóm bạn: góp tiền, ghi khoản chi, lưu ảnh hóa đơn",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.js",
+    "seed": "node scripts/seed.js",
+    "test": "node --test \"test/*.test.js\""
+  }
+}

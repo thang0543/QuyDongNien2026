@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quỹ ăn uống</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main class="page">
+    <header class="top">
+      <h1>Quỹ ăn uống</h1>
+      <label class="scope">
+        <span class="sr-only">Xem theo</span>
+        <select id="month"></select>
+      </label>
+    </header>
+
+    <section class="kitty" aria-labelledby="balanceLabel">
+      <p id="balanceLabel" class="kitty-label">Quỹ còn</p>
+      <p class="kitty-amount"><span id="balance">—</span><span class="dong"> đ</span></p>
+      <div class="meter" id="meter" role="img" aria-label=""><span class="meter-fill"></span></div>
+      <dl class="flow">
+        <div><dt><i class="key key-gop" aria-hidden="true"></i>Đã góp</dt><dd id="sumGop">—</dd></div>
+        <div><dt><i class="key key-chi" aria-hidden="true"></i>Đã chi</dt><dd id="sumChi">—</dd></div>
+      </dl>
+      <div class="actions">
+        <button type="button" class="btn btn-gop" data-new="gop">Góp tiền</button>
+        <button type="button" class="btn btn-chi" data-new="chi">Ghi khoản chi</button>
+      </div>
+    </section>
+
+    <section class="people" aria-labelledby="peopleTitle">
+      <h2 id="peopleTitle">Ai góp bao nhiêu</h2>
+      <ol id="people" class="people-list"></ol>
+    </section>
+
+    <section class="history" aria-labelledby="historyTitle">
+      <h2 id="historyTitle">Lịch sử</h2>
+      <form class="filters" id="filters" role="search" autocomplete="off">
+        <label class="search">
+          <span class="sr-only">Tìm</span>
+          <input type="search" name="q" maxlength="100" placeholder="Tìm món, quán, tên người, số tiền">
+        </label>
+        <div class="seg" role="group" aria-label="Loại">
+          <button type="button" data-kind="" aria-pressed="true">Tất cả</button>
+          <button type="button" data-kind="gop" aria-pressed="false">Góp</button>
+          <button type="button" data-kind="chi" aria-pressed="false">Chi</button>
+        </div>
+      </form>
+      <p id="personFilter" class="person-filter" hidden></p>
+      <div id="list" class="list" aria-live="polite"></div>
+      <div id="empty" class="empty" hidden>
+        <p class="empty-title">Chưa có khoản nào.</p>
+        <p id="emptyHint">Bắt đầu bằng việc ghi lại lần góp tiền đầu tiên của cả nhóm.</p>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="entry" class="sheet-dialog" aria-labelledby="eTitle">
+    <form id="entryForm" class="sheet" novalidate>
+      <div class="sheet-head">
+        <h2 id="eTitle">Góp tiền</h2>
+        <button type="button" class="icon-btn" id="eClose" aria-label="Đóng">×</button>
+      </div>
+
+      <div class="seg seg-wide" role="radiogroup" aria-label="Loại">
+        <label><input type="radio" name="kind" value="gop" checked><span>Góp tiền</span></label>
+        <label><input type="radio" name="kind" value="chi"><span>Chi tiêu</span></label>
+      </div>
+
+      <label class="field field-amount">
+        <span>Số tiền</span>
+        <span class="amount-box"><input name="amount" inputmode="numeric" required autocomplete="off" placeholder="0"><span>đ</span></span>
+      </label>
+
+      <label class="field">
+        <span id="eNoteLabel">Ghi chú</span>
+        <input name="note" maxlength="200" autocomplete="off">
+      </label>
+
+      <div class="field-row">
+        <label class="field">
+          <span id="ePersonLabel">Ai góp</span>
+          <input name="person" maxlength="60" list="names" autocomplete="off">
+        </label>
+        <label class="field field-date">
+          <span>Ngày</span>
+          <input type="date" name="date" required>
+        </label>
+      </div>
+      <datalist id="names"></datalist>
+
+      <div class="photos">
+        <p class="photos-label" id="ePhotoLabel">Ảnh hóa đơn</p>
+        <ul class="thumbs" id="eThumbs"></ul>
+        <label class="drop" id="eDrop">
+          <input type="file" id="eFile" accept="image/jpeg,image/png,image/webp" multiple>
+          <span class="drop-main">Thêm ảnh</span>
+          <span class="drop-sub">Chụp hoặc chọn ảnh hóa đơn, tối đa 6 ảnh.</span>
+        </label>
+      </div>
+
+      <p class="form-error" id="eError" role="alert" hidden></p>
+
+      <div class="sheet-foot">
+        <button type="button" class="btn btn-text-danger" id="eDelete" hidden>Xóa khoản này</button>
+        <span class="spacer"></span>
+        <button type="submit" class="btn btn-ink" id="eSave">Lưu</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="viewer" class="viewer" aria-label="Xem ảnh hóa đơn">
+    <div class="viewer-bar">
+      <p id="viewerCaption"></p>
+      <a id="viewerOpen" target="_blank" rel="noopener">Mở ảnh gốc</a>
+      <button type="button" class="icon-btn icon-btn-light" id="viewerClose" aria-label="Đóng">×</button>
+    </div>
+    <div class="viewer-stage">
+      <button type="button" class="viewer-nav" id="viewerPrev" aria-label="Ảnh trước">‹</button>
+      <img id="viewerImg" alt="">
+      <button type="button" class="viewer-nav" id="viewerNext" aria-label="Ảnh sau">›</button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
