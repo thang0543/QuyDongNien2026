@@ -1,4 +1,4 @@
-// Cloudflare Worker entry: same API and security headers as server.js, backed by D1 + R2.
+// Cloudflare Worker entry: same API and security headers as server.js, backed by D1.
 import {
   HttpError, LIMITS, UUID_RE, IMAGE_TYPES,
   validateEntry, parseListQuery, parseVersion, sniffImage, cleanFileName,
@@ -87,10 +87,10 @@ async function readJson(request) {
 // One schema check per isolate and database; CREATE ... IF NOT EXISTS makes it safe to repeat.
 const stores = new WeakMap();
 function getStore(env) {
-  if (!env.DB || !env.PHOTOS) throw new Error('Thiếu binding DB (D1) hoặc PHOTOS (R2) trong wrangler.jsonc');
+  if (!env.DB) throw new Error('Thiếu binding DB (D1) trong wrangler.jsonc');
   let ready = stores.get(env.DB);
   if (!ready) {
-    ready = new D1Store(env.DB, env.PHOTOS).init(AUTH_SCHEMA).catch((err) => {
+    ready = new D1Store(env.DB).init(AUTH_SCHEMA).catch((err) => {
       stores.delete(env.DB);
       throw err;
     });
@@ -151,7 +151,7 @@ async function handleApi(request, env, url, opts) {
 
   if (url.pathname === '/api/session' && request.method === 'GET') {
     const admin = await auth.current(request);
-    return json(200, { admin: Boolean(admin), username: admin || null, loginEnabled: Boolean(auth.cfg) });
+    return json(200, { admin: Boolean(admin), loginEnabled: Boolean(auth.cfg) });
   }
   if (url.pathname === '/api/login' && request.method === 'POST') {
     let result;
@@ -163,8 +163,8 @@ async function handleApi(request, env, url, opts) {
       }
       throw err;
     }
-    await store.audit('login', result.username, { ip });
-    const res = json(200, { admin: true, username: result.username, loginEnabled: true });
+    await store.audit('login', 'admin', { ip });
+    const res = json(200, { admin: true, loginEnabled: true });
     res.headers.append('Set-Cookie', result.cookie);
     return res;
   }

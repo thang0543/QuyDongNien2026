@@ -1,11 +1,11 @@
-// Prints the ADMIN_PASSWORD_HASH value for a new admin password.
+// Prints a new admin credential hash (username + password hashed together).
 // The password is typed without echo and never written to disk; only the hash is printed.
-//   npm run hash-password            (asks twice)
-import { hashPassword, passwordProblem } from '../lib/password.js';
+// Use it as the ADMIN_CREDENTIAL_HASH secret, or as BUILTIN_ADMIN_CREDENTIAL in worker/admin-credential.js.
+//   npm run hash-password
+import { createInterface } from 'node:readline/promises';
+import { hashPassword, passwordProblem, credentialString } from '../lib/password.js';
 
-const username = process.env.ADMIN_USERNAME || 'dtthang';
-
-function ask(prompt) {
+function askHidden(prompt) {
   return new Promise((resolve, reject) => {
     const { stdin, stdout } = process;
     if (!stdin.isTTY) {
@@ -36,15 +36,23 @@ function ask(prompt) {
   });
 }
 
-const first = await ask(`Mật khẩu mới cho admin "${username}": `);
+const rl = createInterface({ input: process.stdin, output: process.stdout });
+const username = (await rl.question('Tên đăng nhập admin: ')).trim();
+rl.close();
+if (!username || username.length > 60) {
+  console.error('Tên đăng nhập cần từ 1 đến 60 ký tự.');
+  process.exit(1);
+}
+
+const first = await askHidden('Mật khẩu mới: ');
 const problem = passwordProblem(first, username);
 if (problem) {
   console.error(problem);
   process.exit(1);
 }
-if ((await ask('Nhập lại mật khẩu: ')) !== first) {
+if ((await askHidden('Nhập lại mật khẩu: ')) !== first) {
   console.error('Hai lần nhập không khớp.');
   process.exit(1);
 }
-console.log('\nADMIN_PASSWORD_HASH (dán vào Cloudflare dưới dạng Secret, không commit):\n');
-console.log(await hashPassword(first));
+console.log('\nADMIN_CREDENTIAL_HASH (dán vào Cloudflare dưới dạng Secret):\n');
+console.log(await hashPassword(credentialString(username, first)));

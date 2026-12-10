@@ -126,7 +126,7 @@ export async function createApp({
 
     // This server only listens on the local machine, so whoever uses it is the admin.
     if (resource === 'session' && parts.length === 1 && req.method === 'GET') {
-      return sendJson(res, 200, { admin: true, username: null, loginEnabled: false });
+      return sendJson(res, 200, { admin: true, loginEnabled: false });
     }
 
     if (resource === 'entries') {

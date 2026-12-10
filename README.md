@@ -10,13 +10,9 @@ Cần Node.js 22.13 trở lên.
 
 ## Chạy trên Cloudflare Workers
 
-Worker nằm trong `worker/`, cấu hình trong `wrangler.jsonc`. Dữ liệu lưu ở **D1** (`quy-an-uong`),
-ảnh hóa đơn ở **R2** (`quy-an-uong-photos`). Bảng dữ liệu do Worker tự tạo.
-
-Trước lần deploy đầu, tạo bucket R2 bằng tay (token build của Cloudflare thường không có quyền tạo R2):
-R2 Object Storage → bật R2 nếu chưa bật (gói miễn phí) → **Create bucket** → tên `quy-an-uong-photos`.
-D1 được `wrangler deploy` tự tạo; nếu log báo không tạo được, vào Storage & Databases → D1 →
-**Create** tên `quy-an-uong`, rồi thêm `"database_id": "<ID>"` vào `wrangler.jsonc`.
+Worker nằm trong `worker/`, cấu hình trong `wrangler.jsonc`. Dữ liệu và ảnh hóa đơn đều lưu ở **D1**
+(`quy-an-uong`), không cần R2. Database được `wrangler deploy` tự tạo ở lần deploy đầu; bảng do Worker
+tự tạo. Mỗi ảnh tối đa 1,8 MB (trang web tự nén ảnh trước khi gửi).
 
 Trên trang Cloudflare (Workers & Pages → Import repository):
 
@@ -26,19 +22,18 @@ Trên trang Cloudflare (Workers & Pages → Import repository):
 | Build command | để trống |
 | Deploy command | `npx wrangler deploy` |
 
-### Tài khoản admin (bắt buộc để ghi)
+### Tài khoản admin
 
-Ai có link cũng **xem** được sổ quỹ. Chỉ tài khoản admin (`ADMIN_USERNAME`, mặc định `dtthang`)
-được **thêm, sửa, xóa** khoản góp/chi và ảnh. Chưa cài mật khẩu thì không ai ghi được.
+Ai có link cũng **xem** được sổ quỹ. Chỉ tài khoản admin được **thêm, sửa, xóa** khoản góp/chi và ảnh:
+bấm **Admin đăng nhập** ở góc trên.
 
-1. Trên máy, chạy `npm run hash-password`, gõ mật khẩu mới hai lần (ít nhất 8 ký tự, nên từ 15;
-   mật khẩu phổ biến như `123456` bị từ chối). Lệnh in ra một dòng `pbkdf2-sha256.100000....`.
-2. Cloudflare → Worker → **Settings → Variables and Secrets → Add** → Type **Secret**,
-   Name `ADMIN_PASSWORD_HASH`, Value: dòng ở bước 1 → Deploy.
-3. Mở trang, bấm **Admin đăng nhập**.
+Tài khoản admin được dựng sẵn trong `worker/admin-credential.js`, chỉ dưới dạng hash PBKDF2 của
+tên đăng nhập và mật khẩu gộp lại; repo không chứa tên đăng nhập hay mật khẩu dạng chữ.
 
-Muốn đổi mật khẩu: làm lại bước 1–2; mọi phiên đang đăng nhập sẽ bị đăng xuất.
-Phiên đăng nhập kéo dài tối đa 12 giờ (tự đăng xuất sau 2 giờ không dùng). Sai 5 lần thì khóa 15 phút.
+Đổi tài khoản: chạy `npm run hash-password`, rồi **hoặc** thay giá trị trong `worker/admin-credential.js`,
+**hoặc** (an toàn hơn khi repo public) thêm Secret `ADMIN_CREDENTIAL_HASH` ở Cloudflare → Worker →
+Settings → Variables and Secrets. Secret được ưu tiên; đổi tài khoản sẽ đăng xuất mọi phiên cũ.
+Phiên đăng nhập tối đa 12 giờ (tự đăng xuất sau 2 giờ không dùng). Sai 5 lần thì khóa 15 phút.
 
 ### Tùy chọn: chỉ cho nhóm xem (Cloudflare Access)
 
@@ -51,8 +46,8 @@ và `ACCESS_AUD` (Application Audience tag) trong `wrangler.jsonc`. Khi đó c�
 
 ```bash
 npm install
-cp .dev.vars.example .dev.vars   # rồi dán kết quả `npm run hash-password` vào ADMIN_PASSWORD_HASH
-npm run dev                      # http://localhost:8787, D1/R2 giả lập trong .wrangler/
+cp .dev.vars.example .dev.vars   # tùy chọn: để trống thì dùng tài khoản dựng sẵn
+npm run dev                      # http://localhost:8787, D1 giả lập trong .wrangler/
 ```
 
 ## Chạy bằng Node.js trên máy (bản cũ)
